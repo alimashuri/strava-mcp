@@ -1,3 +1,5 @@
+import { CacheManager, CACHE_TTL, RateLimiter, DEFAULT_RATE_LIMITS } from './cache';
+
 interface DetailedAthlete {
   id: number;
   firstname: string;
@@ -33,7 +35,6 @@ interface CreateActivityParams {
   commute?: number;
 }
 
-// Add new interfaces
 interface ActivityZone {
   score: number;
   distribution_buckets: any[];
@@ -59,12 +60,31 @@ interface ActivityStats {
 export class StravaClient {
   private baseUrl = 'https://www.strava.com/api/v3';
   private accessToken: string;
+  private userId: string;
+  private cache: CacheManager;
+  private rateLimiter: RateLimiter;
 
-  constructor(accessToken: string) {
+  constructor(accessToken: string, userId: string, kv: KVNamespace) {
     this.accessToken = accessToken;
+    this.userId = userId;
+    this.cache = new CacheManager(kv, 300);
+    this.rateLimiter = new RateLimiter(kv, DEFAULT_RATE_LIMITS);
+  }
+
+  private async checkRateLimit(): Promise<void> {
+    const result = await this.rateLimiter.check(this.userId);
+    if (!result.allowed) {
+      throw new Error(`Rate limit exceeded. Retry after ${result.retryAfter} seconds`);
+    }
+  }
+
+  private async incrementRateLimit(): Promise<void> {
+    await this.rateLimiter.increment(this.userId);
   }
 
   private async request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
+    await this.checkRateLimit();
+
     const response = await fetch(`${this.baseUrl}${endpoint}`, {
       ...options,
       headers: {
@@ -74,10 +94,16 @@ export class StravaClient {
       },
     });
 
+    if (response.status === 429) {
+      const retryAfter = parseInt(response.headers.get('Retry-After') || '60');
+      throw new Error(`Strava API rate limit exceeded. Retry after ${retryAfter} seconds`);
+    }
+
     if (!response.ok) {
       throw new Error(`Strava API error: ${response.status} ${response.statusText}`);
     }
 
+    await this.incrementRateLimit();
     return response.json();
   }
 
@@ -94,35 +120,70 @@ export class StravaClient {
     return queryString ? `?${queryString}` : '';
   }
 
+  private buildCacheKey(endpoint: string, params?: Record<string, any>): string {
+    if (!params) return endpoint;
+    const sortedParams = Object.entries(params)
+      .filter(([_, v]) => v !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}=${v}`)
+      .join('&');
+    return sortedParams ? `${endpoint}?${sortedParams}` : endpoint;
+  }
+
   // Athletes
   async getLoggedInAthlete(): Promise<DetailedAthlete> {
-    return this.request<DetailedAthlete>('/athlete');
+    const cacheKey = this.buildCacheKey('/athlete');
+    return this.cache.getOrSet(
+      'athlete',
+      this.userId,
+      cacheKey,
+      () => this.request<DetailedAthlete>('/athlete'),
+      CACHE_TTL.athlete
+    );
   }
 
   async updateLoggedInAthlete(weight: number): Promise<DetailedAthlete> {
-    return this.request('/athlete', {
+    const result = await this.request('/athlete', {
       method: 'PUT',
       body: JSON.stringify({ weight }),
     });
+    await this.cache.delete('athlete', this.userId, '/athlete');
+    return result;
   }
 
   async getAthleteKoms(id: number, params?: {
     page?: number;
     per_page?: number;
   }): Promise<any[]> {
-    return this.request(`/athletes/${id}/koms${this.buildQueryString(params || {})}`);
+    const cacheKey = this.buildCacheKey(`/athletes/${id}/koms`, params);
+    return this.cache.getOrSet(
+      'koms',
+      this.userId,
+      cacheKey,
+      () => this.request(`/athletes/${id}/koms${this.buildQueryString(params || {})}`),
+      CACHE_TTL.koms
+    );
   }
 
   // Activities
   async createActivity(params: CreateActivityParams): Promise<any> {
-    return this.request('/activities', {
+    const result = await this.request('/activities', {
       method: 'POST',
       body: JSON.stringify(params),
     });
+    await this.cache.delete('activities', this.userId, '/athlete/activities');
+    return result;
   }
 
   async getActivity(id: number): Promise<any> {
-    return this.request(`/activities/${id}`);
+    const cacheKey = this.buildCacheKey(`/activities/${id}`);
+    return this.cache.getOrSet(
+      'activity',
+      this.userId,
+      cacheKey,
+      () => this.request(`/activities/${id}`),
+      CACHE_TTL.activity
+    );
   }
 
   async listAthleteActivities(params?: {
@@ -131,7 +192,14 @@ export class StravaClient {
     page?: number;
     per_page?: number;
   }): Promise<any[]> {
-    return this.request(`/athlete/activities${this.buildQueryString(params || {})}`);
+    const cacheKey = this.buildCacheKey('/athlete/activities', params);
+    return this.cache.getOrSet(
+      'activities',
+      this.userId,
+      cacheKey,
+      () => this.request(`/athlete/activities${this.buildQueryString(params || {})}`),
+      CACHE_TTL.activities
+    );
   }
 
   async updateActivity(id: number, params: {
@@ -143,55 +211,109 @@ export class StravaClient {
     commute?: boolean;
     trainer?: boolean;
   }): Promise<any> {
-    return this.request(`/activities/${id}`, {
+    const result = await this.request(`/activities/${id}`, {
       method: 'PUT',
       body: JSON.stringify(params),
     });
+    await this.cache.delete('activity', this.userId, `/activities/${id}`);
+    await this.cache.delete('activities', this.userId, '/athlete/activities');
+    return result;
   }
 
   async deleteActivity(id: number): Promise<void> {
-    return this.request(`/activities/${id}`, {
+    await this.request(`/activities/${id}`, {
       method: 'DELETE',
     });
+    await this.cache.delete('activity', this.userId, `/activities/${id}`);
+    await this.cache.delete('activities', this.userId, '/athlete/activities');
   }
 
   async getActivityPhotos(id: number): Promise<any[]> {
-    return this.request(`/activities/${id}/photos`);
+    const cacheKey = this.buildCacheKey(`/activities/${id}/photos`);
+    return this.cache.getOrSet(
+      'photos',
+      this.userId,
+      cacheKey,
+      () => this.request(`/activities/${id}/photos`),
+      CACHE_TTL.photos
+    );
   }
 
   async getRelatedActivities(id: number): Promise<any[]> {
-    return this.request(`/activities/${id}/related`);
+    const cacheKey = this.buildCacheKey(`/activities/${id}/related`);
+    return this.cache.getOrSet(
+      'activities',
+      this.userId,
+      cacheKey,
+      () => this.request(`/activities/${id}/related`),
+      CACHE_TTL.activities
+    );
   }
 
   // Clubs
   async getClub(id: number): Promise<any> {
-    return this.request(`/clubs/${id}`);
+    const cacheKey = this.buildCacheKey(`/clubs/${id}`);
+    return this.cache.getOrSet(
+      'club',
+      this.userId,
+      cacheKey,
+      () => this.request(`/clubs/${id}`),
+      CACHE_TTL.club
+    );
   }
 
   async listAthleteClubs(params?: {
     page?: number;
     per_page?: number;
   }): Promise<any[]> {
-    const queryParams = new URLSearchParams();
-    
-    if (params?.page) queryParams.append('page', params.page.toString());
-    if (params?.per_page) queryParams.append('per_page', params.per_page.toString());
-
-    const queryString = queryParams.toString();
-    return this.request(`/athlete/clubs${queryString ? `?${queryString}` : ''}`);
+    const cacheKey = this.buildCacheKey('/athlete/clubs', params);
+    return this.cache.getOrSet(
+      'clubs',
+      this.userId,
+      cacheKey,
+      () => {
+        const queryParams = new URLSearchParams();
+        if (params?.page) queryParams.append('page', params.page.toString());
+        if (params?.per_page) queryParams.append('per_page', params.per_page.toString());
+        const queryString = queryParams.toString();
+        return this.request(`/athlete/clubs${queryString ? `?${queryString}` : ''}`);
+      },
+      CACHE_TTL.clubs
+    );
   }
 
   async getClubAnnouncements(id: number): Promise<any[]> {
-    return this.request(`/clubs/${id}/announcements`);
+    const cacheKey = this.buildCacheKey(`/clubs/${id}/announcements`);
+    return this.cache.getOrSet(
+      'announcements',
+      this.userId,
+      cacheKey,
+      () => this.request(`/clubs/${id}/announcements`),
+      CACHE_TTL.announcements
+    );
   }
 
   async getClubAdmins(id: number): Promise<any[]> {
-    return this.request(`/clubs/${id}/admins`);
+    const cacheKey = this.buildCacheKey(`/clubs/${id}/admins`);
+    return this.cache.getOrSet(
+      'admins',
+      this.userId,
+      cacheKey,
+      () => this.request(`/clubs/${id}/admins`),
+      CACHE_TTL.admins
+    );
   }
 
   // Routes
   async getRoute(id: number): Promise<any> {
-    return this.request(`/routes/${id}`);
+    const cacheKey = this.buildCacheKey(`/routes/${id}`);
+    return this.cache.getOrSet(
+      'route',
+      this.userId,
+      cacheKey,
+      () => this.request(`/routes/${id}`),
+      CACHE_TTL.route
+    );
   }
 
   async listAthleteRoutes(params: {
@@ -199,43 +321,71 @@ export class StravaClient {
     page?: number;
     per_page?: number;
   }): Promise<any[]> {
-    const queryParams = new URLSearchParams();
-    
-    if (params?.page) queryParams.append('page', params.page.toString());
-    if (params?.per_page) queryParams.append('per_page', params.per_page.toString());
-
-    const queryString = queryParams.toString();
-    return this.request(`/athletes/${params.athleteId}/routes${queryString ? `?${queryString}` : ''}`);
+    const cacheKey = this.buildCacheKey(`/athletes/${params.athleteId}/routes`, params);
+    return this.cache.getOrSet(
+      'routes',
+      this.userId,
+      cacheKey,
+      () => {
+        const queryParams = new URLSearchParams();
+        if (params?.page) queryParams.append('page', params.page.toString());
+        if (params?.per_page) queryParams.append('per_page', params.per_page.toString());
+        const queryString = queryParams.toString();
+        return this.request(`/athletes/${params.athleteId}/routes${queryString ? `?${queryString}` : ''}`);
+      },
+      CACHE_TTL.routes
+    );
   }
 
   async listClubActivities(clubId: number, params?: {
     page?: number;
     per_page?: number;
   }): Promise<any[]> {
-    const queryParams = new URLSearchParams();
-    
-    if (params?.page) queryParams.append('page', params.page.toString());
-    if (params?.per_page) queryParams.append('per_page', params.per_page.toString());
-
-    const queryString = queryParams.toString();
-    return this.request(`/clubs/${clubId}/activities${queryString ? `?${queryString}` : ''}`);
+    const cacheKey = this.buildCacheKey(`/clubs/${clubId}/activities`, params);
+    return this.cache.getOrSet(
+      'activities',
+      this.userId,
+      cacheKey,
+      () => {
+        const queryParams = new URLSearchParams();
+        if (params?.page) queryParams.append('page', params.page.toString());
+        if (params?.per_page) queryParams.append('per_page', params.per_page.toString());
+        const queryString = queryParams.toString();
+        return this.request(`/clubs/${clubId}/activities${queryString ? `?${queryString}` : ''}`);
+      },
+      CACHE_TTL.activities
+    );
   }
 
   async listClubMembers(clubId: number, params?: {
     page?: number;
     per_page?: number;
   }): Promise<any[]> {
-    const queryParams = new URLSearchParams();
-    
-    if (params?.page) queryParams.append('page', params.page.toString());
-    if (params?.per_page) queryParams.append('per_page', params.per_page.toString());
-
-    const queryString = queryParams.toString();
-    return this.request(`/clubs/${clubId}/members${queryString ? `?${queryString}` : ''}`);
+    const cacheKey = this.buildCacheKey(`/clubs/${clubId}/members`, params);
+    return this.cache.getOrSet(
+      'members',
+      this.userId,
+      cacheKey,
+      () => {
+        const queryParams = new URLSearchParams();
+        if (params?.page) queryParams.append('page', params.page.toString());
+        if (params?.per_page) queryParams.append('per_page', params.per_page.toString());
+        const queryString = queryParams.toString();
+        return this.request(`/clubs/${clubId}/members${queryString ? `?${queryString}` : ''}`);
+      },
+      CACHE_TTL.members
+    );
   }
 
   async getRouteStreams(id: number): Promise<any> {
-    return this.request(`/routes/${id}/streams`);
+    const cacheKey = this.buildCacheKey(`/routes/${id}/streams`);
+    return this.cache.getOrSet(
+      'streams',
+      this.userId,
+      cacheKey,
+      () => this.request(`/routes/${id}/streams`),
+      CACHE_TTL.streams
+    );
   }
 
   async createRoute(params: {
@@ -253,26 +403,37 @@ export class StravaClient {
   }
 
   async exportRouteGPX(id: number): Promise<Blob> {
+    await this.checkRateLimit();
     const response = await fetch(`${this.baseUrl}/routes/${id}/export_gpx`, {
       headers: {
         'Authorization': `Bearer ${this.accessToken}`,
       },
     });
+    await this.incrementRateLimit();
     return response.blob();
   }
 
   async exportRouteTCX(id: number): Promise<Blob> {
+    await this.checkRateLimit();
     const response = await fetch(`${this.baseUrl}/routes/${id}/export_tcx`, {
       headers: {
         'Authorization': `Bearer ${this.accessToken}`,
       },
     });
+    await this.incrementRateLimit();
     return response.blob();
   }
 
   // Segments
   async getSegment(id: number): Promise<any> {
-    return this.request(`/segments/${id}`);
+    const cacheKey = this.buildCacheKey(`/segments/${id}`);
+    return this.cache.getOrSet(
+      'segment',
+      this.userId,
+      cacheKey,
+      () => this.request(`/segments/${id}`),
+      CACHE_TTL.segment
+    );
   }
 
   async getSegmentEfforts(segmentId: number, params?: {
@@ -280,20 +441,30 @@ export class StravaClient {
     end_date_local?: string;
     per_page?: number;
   }): Promise<any[]> {
-    const queryParams = new URLSearchParams();
-    if (params?.start_date_local) queryParams.append('start_date_local', params.start_date_local);
-    if (params?.end_date_local) queryParams.append('end_date_local', params.end_date_local);
-    if (params?.per_page) queryParams.append('per_page', params.per_page.toString());
-    
-    const queryString = queryParams.toString();
-    return this.request(`/segments/${segmentId}/all_efforts${queryString ? `?${queryString}` : ''}`);
+    const cacheKey = this.buildCacheKey(`/segments/${segmentId}/all_efforts`, params);
+    return this.cache.getOrSet(
+      'segments',
+      this.userId,
+      cacheKey,
+      () => {
+        const queryParams = new URLSearchParams();
+        if (params?.start_date_local) queryParams.append('start_date_local', params.start_date_local);
+        if (params?.end_date_local) queryParams.append('end_date_local', params.end_date_local);
+        if (params?.per_page) queryParams.append('per_page', params.per_page.toString());
+        const queryString = queryParams.toString();
+        return this.request(`/segments/${segmentId}/all_efforts${queryString ? `?${queryString}` : ''}`);
+      },
+      CACHE_TTL.segments
+    );
   }
 
   async starSegment(segmentId: number, starred: boolean): Promise<any> {
-    return this.request(`/segments/${segmentId}/starred`, {
+    const result = await this.request(`/segments/${segmentId}/starred`, {
       method: 'PUT',
       body: JSON.stringify({ starred }),
     });
+    await this.cache.delete('starred', this.userId, '/segments/starred');
+    return result;
   }
 
   async exploreSegments(params: {
@@ -307,20 +478,35 @@ export class StravaClient {
     min_cat?: number;
     max_cat?: number;
   }): Promise<any[]> {
-    const queryParams = new URLSearchParams();
-    queryParams.append('bounds', [params.bounds.sw_lat, params.bounds.sw_lng, params.bounds.ne_lat, params.bounds.ne_lng].join(','));
-    if (params.activity_type) queryParams.append('activity_type', params.activity_type);
-    if (params.min_cat) queryParams.append('min_cat', params.min_cat.toString());
-    if (params.max_cat) queryParams.append('max_cat', params.max_cat.toString());
-    
-    return this.request(`/segments/explore?${queryParams.toString()}`);
+    const cacheKey = this.buildCacheKey('/segments/explore', params);
+    return this.cache.getOrSet(
+      'segments',
+      this.userId,
+      cacheKey,
+      () => {
+        const queryParams = new URLSearchParams();
+        queryParams.append('bounds', [params.bounds.sw_lat, params.bounds.sw_lng, params.bounds.ne_lat, params.bounds.ne_lng].join(','));
+        if (params.activity_type) queryParams.append('activity_type', params.activity_type);
+        if (params.min_cat) queryParams.append('min_cat', params.min_cat.toString());
+        if (params.max_cat) queryParams.append('max_cat', params.max_cat.toString());
+        return this.request(`/segments/explore?${queryParams.toString()}`);
+      },
+      CACHE_TTL.segments
+    );
   }
 
   async getStarredSegments(params?: {
     page?: number;
     per_page?: number;
   }): Promise<any[]> {
-    return this.request(`/segments/starred${this.buildQueryString(params || {})}`);
+    const cacheKey = this.buildCacheKey('/segments/starred', params);
+    return this.cache.getOrSet(
+      'starred',
+      this.userId,
+      cacheKey,
+      () => this.request(`/segments/starred${this.buildQueryString(params || {})}`),
+      CACHE_TTL.starred
+    );
   }
 
   async getSegmentLeaderboard(id: number, params?: {
@@ -334,50 +520,100 @@ export class StravaClient {
     page?: number;
     per_page?: number;
   }): Promise<any> {
-    const queryParams = new URLSearchParams();
-    if (params?.gender) queryParams.append('gender', params.gender);
-    if (params?.age_group) queryParams.append('age_group', params.age_group);
-    if (params?.weight_class) queryParams.append('weight_class', params.weight_class);
-    if (params?.following) queryParams.append('following', params.following.toString());
-    if (params?.club_id) queryParams.append('club_id', params.club_id.toString());
-    if (params?.date_range) queryParams.append('date_range', params.date_range);
-    if (params?.context_entries) queryParams.append('context_entries', params.context_entries.toString());
-    if (params?.page) queryParams.append('page', params.page.toString());
-    if (params?.per_page) queryParams.append('per_page', params.per_page.toString());
-    
-    return this.request(`/segments/${id}/leaderboard?${queryParams.toString()}`);
+    const cacheKey = this.buildCacheKey(`/segments/${id}/leaderboard`, params);
+    return this.cache.getOrSet(
+      'leaderboard',
+      this.userId,
+      cacheKey,
+      () => {
+        const queryParams = new URLSearchParams();
+        if (params?.gender) queryParams.append('gender', params.gender);
+        if (params?.age_group) queryParams.append('age_group', params.age_group);
+        if (params?.weight_class) queryParams.append('weight_class', params.weight_class);
+        if (params?.following) queryParams.append('following', params.following.toString());
+        if (params?.club_id) queryParams.append('club_id', params.club_id.toString());
+        if (params?.date_range) queryParams.append('date_range', params.date_range);
+        if (params?.context_entries) queryParams.append('context_entries', params.context_entries.toString());
+        if (params?.page) queryParams.append('page', params.page.toString());
+        if (params?.per_page) queryParams.append('per_page', params.per_page.toString());
+        return this.request(`/segments/${id}/leaderboard?${queryParams.toString()}`);
+      },
+      CACHE_TTL.leaderboard
+    );
   }
 
   // Activities
   async getActivityZones(id: number): Promise<ActivityZone[]> {
-    return this.request(`/activities/${id}/zones`);
+    const cacheKey = this.buildCacheKey(`/activities/${id}/zones`);
+    return this.cache.getOrSet(
+      'zones',
+      this.userId,
+      cacheKey,
+      () => this.request(`/activities/${id}/zones`),
+      CACHE_TTL.zones
+    );
   }
 
   async getActivityLaps(id: number): Promise<any[]> {
-    return this.request(`/activities/${id}/laps`);
+    const cacheKey = this.buildCacheKey(`/activities/${id}/laps`);
+    return this.cache.getOrSet(
+      'laps',
+      this.userId,
+      cacheKey,
+      () => this.request(`/activities/${id}/laps`),
+      CACHE_TTL.laps
+    );
   }
 
   async getActivityKudoers(id: number, params?: {
     page?: number;
     per_page?: number;
   }): Promise<any[]> {
-    return this.request(`/activities/${id}/kudos${this.buildQueryString(params || {})}`);
+    const cacheKey = this.buildCacheKey(`/activities/${id}/kudos`, params);
+    return this.cache.getOrSet(
+      'kudos',
+      this.userId,
+      cacheKey,
+      () => this.request(`/activities/${id}/kudos${this.buildQueryString(params || {})}`),
+      CACHE_TTL.kudos
+    );
   }
 
   async getActivityComments(id: number, params?: {
     page?: number;
     per_page?: number;
   }): Promise<any[]> {
-    return this.request(`/activities/${id}/comments${this.buildQueryString(params || {})}`);
+    const cacheKey = this.buildCacheKey(`/activities/${id}/comments`, params);
+    return this.cache.getOrSet(
+      'comments',
+      this.userId,
+      cacheKey,
+      () => this.request(`/activities/${id}/comments${this.buildQueryString(params || {})}`),
+      CACHE_TTL.comments
+    );
   }
 
   // Athletes
   async getAthleteStats(id: number): Promise<ActivityStats> {
-    return this.request(`/athletes/${id}/stats`);
+    const cacheKey = this.buildCacheKey(`/athletes/${id}/stats`);
+    return this.cache.getOrSet(
+      'stats',
+      this.userId,
+      cacheKey,
+      () => this.request(`/athletes/${id}/stats`),
+      CACHE_TTL.stats
+    );
   }
 
   async getAthleteZones(): Promise<any> {
-    return this.request('/athlete/zones');
+    const cacheKey = this.buildCacheKey('/athlete/zones');
+    return this.cache.getOrSet(
+      'zones',
+      this.userId,
+      cacheKey,
+      () => this.request('/athlete/zones'),
+      CACHE_TTL.zones
+    );
   }
 
   // Uploads
@@ -390,6 +626,7 @@ export class StravaClient {
     data_type?: string;
     external_id?: string;
   }): Promise<any> {
+    await this.checkRateLimit();
     const formData = new FormData();
     formData.append('file', params.file);
     if (params.name) formData.append('name', params.name);
@@ -399,49 +636,93 @@ export class StravaClient {
     if (params.data_type) formData.append('data_type', params.data_type);
     if (params.external_id) formData.append('external_id', params.external_id);
 
-    return this.request('/uploads', {
+    const response = await fetch(`${this.baseUrl}/uploads`, {
       method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${this.accessToken}`,
+      },
       body: formData,
     });
+
+    if (response.status === 429) {
+      const retryAfter = parseInt(response.headers.get('Retry-After') || '60');
+      throw new Error(`Strava API rate limit exceeded. Retry after ${retryAfter} seconds`);
+    }
+
+    if (!response.ok) {
+      throw new Error(`Strava API error: ${response.status} ${response.statusText}`);
+    }
+
+    await this.incrementRateLimit();
+    return response.json();
   }
 
   async getUploadStatus(uploadId: number): Promise<any> {
-    return this.request(`/uploads/${uploadId}`);
+    const cacheKey = this.buildCacheKey(`/uploads/${uploadId}`);
+    return this.cache.getOrSet(
+      'upload',
+      this.userId,
+      cacheKey,
+      () => this.request(`/uploads/${uploadId}`),
+      CACHE_TTL.upload
+    );
+  }
+
+  // Gears
+  async getGear(id: string): Promise<any> {
+    const cacheKey = this.buildCacheKey(`/gear/${id}`);
+    return this.cache.getOrSet(
+      'gear',
+      this.userId,
+      cacheKey,
+      () => this.request(`/gear/${id}`),
+      CACHE_TTL.club
+    );
+  }
+
+  // Segment Efforts
+  async getSegmentEffort(id: number): Promise<any> {
+    const cacheKey = this.buildCacheKey(`/segment_efforts/${id}`);
+    return this.cache.getOrSet(
+      'segment_efforts',
+      this.userId,
+      cacheKey,
+      () => this.request(`/segment_efforts/${id}`),
+      CACHE_TTL.segment
+    );
   }
 
   // Streams
   async getActivityStreams(id: number, keys: string[]): Promise<any> {
-    return this.request(`/activities/${id}/streams?keys=${keys.join(',')}`);
+    const cacheKey = this.buildCacheKey(`/activities/${id}/streams`, { keys: keys.join(',') });
+    return this.cache.getOrSet(
+      'streams',
+      this.userId,
+      cacheKey,
+      () => this.request(`/activities/${id}/streams?keys=${keys.join(',')}`),
+      CACHE_TTL.streams
+    );
   }
 
   async getSegmentStreams(id: number, keys: string[]): Promise<any> {
-    return this.request(`/segments/${id}/streams?keys=${keys.join(',')}`);
+    const cacheKey = this.buildCacheKey(`/segments/${id}/streams`, { keys: keys.join(',') });
+    return this.cache.getOrSet(
+      'streams',
+      this.userId,
+      cacheKey,
+      () => this.request(`/segments/${id}/streams?keys=${keys.join(',')}`),
+      CACHE_TTL.streams
+    );
   }
 
   async getSegmentEffortStreams(id: number, keys: string[]): Promise<any> {
-    return this.request(`/segment_efforts/${id}/streams?keys=${keys.join(',')}`);
+    const cacheKey = this.buildCacheKey(`/segment_efforts/${id}/streams`, { keys: keys.join(',') });
+    return this.cache.getOrSet(
+      'streams',
+      this.userId,
+      cacheKey,
+      () => this.request(`/segment_efforts/${id}/streams?keys=${keys.join(',')}`),
+      CACHE_TTL.streams
+    );
   }
 }
-
-// Example usage:
-/*
-const stravaClient = new StravaClient('your-access-token-here');
-
-// Get logged in athlete
-const athlete = await stravaClient.getLoggedInAthlete();
-
-// Create an activity
-const activity = await stravaClient.createActivity({
-  name: 'Morning Run',
-  sport_type: 'Run',
-  start_date_local: '2024-03-14T08:00:00Z',
-  elapsed_time: 3600,
-  distance: 10000 // 10km in meters
-});
-
-// Get athlete activities
-const activities = await stravaClient.listAthleteActivities({
-  page: 1,
-  per_page: 30
-});
-*/

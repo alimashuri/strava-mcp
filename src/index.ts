@@ -5,8 +5,6 @@ import { z } from "zod";
 import { type Props, refreshStravaToken, StravaHandler } from "./strava-handler";
 import { StravaClient } from "./strava-api";
 
-// To restrict access to specific users only, add their Strava userIDs to this Set.
-// Leave it empty to allow access to all authenticated users.
 const ALLOWED_USERIDS = new Set([
 	// For example: '1234567890',
 ]);
@@ -29,14 +27,17 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 		version: "1.0.0",
 	});
 
+	private getClient(): StravaClient {
+		return new StravaClient(this.props.accessToken, this.props.userId, this.env.OAUTH_KV);
+	}
+
 	async init() {
 		this.server.tool(
 			"getLoggedInAthlete",
 			"Get user info from Strava",
 			{},
 			async () => {
-				console.log("getLoggedInAthlete", this.props.accessToken);
-				const athlete = await new StravaClient(this.props.accessToken).getLoggedInAthlete();
+				const athlete = await this.getClient().getLoggedInAthlete();
 				return {
 					content: [
 						{
@@ -48,7 +49,6 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 		);
 
-		// Activities
 		this.server.tool(
 			"createActivity",
 			"Create a new activity on Strava",
@@ -61,7 +61,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				description: z.string({ description: "Activity description (optional)" }).optional(),
 			},
 			async ({ name, sport_type, start_date_local, elapsed_time, distance, description }) => {
-				const activity = await new StravaClient(this.props.accessToken).createActivity({
+				const activity = await this.getClient().createActivity({
 					name,
 					sport_type,
 					start_date_local,
@@ -85,7 +85,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Activity ID" }),
 			},
 			async ({ id }) => {
-				const activity = await new StravaClient(this.props.accessToken).getActivity(id);
+				const activity = await this.getClient().getActivity(id);
 				return {
 					content: [{
 						type: "text",
@@ -105,7 +105,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				after: z.number({ description: "Unix timestamp (optional)" }).optional(),
 			},
 			async ({ page, per_page, before, after }) => {
-				const activities = await new StravaClient(this.props.accessToken).listAthleteActivities({
+				const activities = await this.getClient().listAthleteActivities({
 					page,
 					per_page,
 					before,
@@ -120,7 +120,6 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 		);
 
-		// Clubs
 		this.server.tool(
 			"getClub",
 			"Get details about a specific club",
@@ -128,7 +127,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Club ID" }),
 			},
 			async ({ id }) => {
-				const club = await new StravaClient(this.props.accessToken).getClub(id);
+				const club = await this.getClient().getClub(id);
 				return {
 					content: [{
 						type: "text",
@@ -143,7 +142,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			"List clubs for authenticated athlete",
 			{},
 			async () => {
-				const clubs = await new StravaClient(this.props.accessToken).listAthleteClubs();
+				const clubs = await this.getClient().listAthleteClubs();
 				return {
 					content: [{
 						type: "text",
@@ -153,7 +152,6 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 		);
 
-		// Routes
 		this.server.tool(
 			"getRoute",
 			"Get details about a specific route",
@@ -161,7 +159,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Route ID" }),
 			},
 			async ({ id }) => {
-				const route = await new StravaClient(this.props.accessToken).getRoute(id);
+				const route = await this.getClient().getRoute(id);
 				return {
 					content: [{
 						type: "text",
@@ -179,7 +177,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				per_page: z.number({ description: "Items per page (optional)" }).optional(),
 			},
 			async ({ page, per_page }) => {
-				const routes = await new StravaClient(this.props.accessToken).listAthleteRoutes({ athleteId: this.props.userId, page, per_page });
+				const routes = await this.getClient().listAthleteRoutes({ athleteId: this.props.userId, page, per_page });
 				return {
 					content: [{
 						type: "text",
@@ -189,7 +187,6 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 		);
 
-		// Activity Details
 		this.server.tool(
 			"getActivityZones",
 			"Get zones for a specific activity",
@@ -197,7 +194,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Activity ID" }),
 			},
 			async ({ id }) => {
-				const zones = await new StravaClient(this.props.accessToken).getActivityZones(id);
+				const zones = await this.getClient().getActivityZones(id);
 				return {
 					content: [{
 						type: "text",
@@ -214,7 +211,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Activity ID" }),
 			},
 			async ({ id }) => {
-				const laps = await new StravaClient(this.props.accessToken).getActivityLaps(id);
+				const laps = await this.getClient().getActivityLaps(id);
 				return {
 					content: [{
 						type: "text",
@@ -233,7 +230,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				per_page: z.number({ description: "Items per page (optional)" }).optional(),
 			},
 			async ({ id, page, per_page }) => {
-				const kudoers = await new StravaClient(this.props.accessToken).getActivityKudoers(id, { page, per_page });
+				const kudoers = await this.getClient().getActivityKudoers(id, { page, per_page });
 				return {
 					content: [{
 						type: "text",
@@ -252,7 +249,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				per_page: z.number({ description: "Items per page (optional)" }).optional(),
 			},
 			async ({ id, page, per_page }) => {
-				const comments = await new StravaClient(this.props.accessToken).getActivityComments(id, { page, per_page });
+				const comments = await this.getClient().getActivityComments(id, { page, per_page });
 				return {
 					content: [{
 						type: "text",
@@ -262,7 +259,6 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 		);
 
-		// Additional Athlete Endpoints
 		this.server.tool(
 			"getAthleteStats",
 			"Get statistics for a specific athlete",
@@ -270,7 +266,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Athlete ID" }),
 			},
 			async ({ id }) => {
-				const stats = await new StravaClient(this.props.accessToken).getAthleteStats(id);
+				const stats = await this.getClient().getAthleteStats(id);
 				return {
 					content: [{
 						type: "text",
@@ -285,7 +281,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			"Get heart rate and power zones for authenticated athlete",
 			{},
 			async () => {
-				const zones = await new StravaClient(this.props.accessToken).getAthleteZones();
+				const zones = await this.getClient().getAthleteZones();
 				return {
 					content: [{
 						type: "text",
@@ -295,7 +291,6 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 		);
 
-		// Segments
 		this.server.tool(
 			"getSegment",
 			"Get details about a specific segment",
@@ -303,7 +298,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Segment ID" }),
 			},
 			async ({ id }) => {
-				const segment = await new StravaClient(this.props.accessToken).getSegment(id);
+				const segment = await this.getClient().getSegment(id);
 				return {
 					content: [{
 						type: "text",
@@ -323,7 +318,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				per_page: z.number({ description: "Items per page (optional)" }).optional(),
 			},
 			async ({ segmentId, start_date_local, end_date_local, per_page }) => {
-				const efforts = await new StravaClient(this.props.accessToken).getSegmentEfforts(segmentId, {
+				const efforts = await this.getClient().getSegmentEfforts(segmentId, {
 					start_date_local,
 					end_date_local,
 					per_page,
@@ -345,7 +340,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				starred: z.boolean({ description: "Whether to star or unstar the segment" }),
 			},
 			async ({ segmentId, starred }) => {
-				const result = await new StravaClient(this.props.accessToken).starSegment(segmentId, starred);
+				const result = await this.getClient().starSegment(segmentId, starred);
 				return {
 					content: [{
 						type: "text",
@@ -355,7 +350,6 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 		);
 
-		// Streams
 		this.server.tool(
 			"getActivityStreams",
 			"Get streams for a specific activity",
@@ -364,7 +358,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				keys: z.array(z.string(), { description: "Array of stream types to return" }),
 			},
 			async ({ id, keys }) => {
-				const streams = await new StravaClient(this.props.accessToken).getActivityStreams(id, keys);
+				const streams = await this.getClient().getActivityStreams(id, keys);
 				return {
 					content: [{
 						type: "text",
@@ -382,7 +376,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				keys: z.array(z.string(), { description: "Array of stream types to return" }),
 			},
 			async ({ id, keys }) => {
-				const streams = await new StravaClient(this.props.accessToken).getSegmentStreams(id, keys);
+				const streams = await this.getClient().getSegmentStreams(id, keys);
 				return {
 					content: [{
 						type: "text",
@@ -400,7 +394,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				keys: z.array(z.string(), { description: "Array of stream types to return" }),
 			},
 			async ({ id, keys }) => {
-				const streams = await new StravaClient(this.props.accessToken).getSegmentEffortStreams(id, keys);
+				const streams = await this.getClient().getSegmentEffortStreams(id, keys);
 				return {
 					content: [{
 						type: "text",
@@ -410,7 +404,6 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 		);
 
-		// Additional Athlete Endpoints
 		this.server.tool(
 			"updateLoggedInAthlete",
 			"Update the currently authenticated athlete",
@@ -418,7 +411,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				weight: z.number({ description: "The weight of the athlete in kilograms" }),
 			},
 			async ({ weight }) => {
-				const athlete = await new StravaClient(this.props.accessToken).updateLoggedInAthlete(weight);
+				const athlete = await this.getClient().updateLoggedInAthlete(weight);
 				return {
 					content: [{
 						type: "text",
@@ -437,7 +430,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				per_page: z.number({ description: "Items per page (optional)" }).optional(),
 			},
 			async ({ id, page, per_page }) => {
-				const koms = await new StravaClient(this.props.accessToken).getAthleteKoms(id, { page, per_page });
+				const koms = await this.getClient().getAthleteKoms(id, { page, per_page });
 				return {
 					content: [{
 						type: "text",
@@ -447,7 +440,6 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 		);
 
-		// Additional Activity Endpoints
 		this.server.tool(
 			"updateActivity",
 			"Update an activity",
@@ -462,7 +454,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				trainer: z.boolean({ description: "Whether this is a trainer activity (optional)" }).optional(),
 			},
 			async ({ id, ...params }) => {
-				const activity = await new StravaClient(this.props.accessToken).updateActivity(id, params);
+				const activity = await this.getClient().updateActivity(id, params);
 				return {
 					content: [{
 						type: "text",
@@ -479,7 +471,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Activity ID" }),
 			},
 			async ({ id }) => {
-				await new StravaClient(this.props.accessToken).deleteActivity(id);
+				await this.getClient().deleteActivity(id);
 				return {
 					content: [{
 						type: "text",
@@ -496,7 +488,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Activity ID" }),
 			},
 			async ({ id }) => {
-				const photos = await new StravaClient(this.props.accessToken).getActivityPhotos(id);
+				const photos = await this.getClient().getActivityPhotos(id);
 				return {
 					content: [{
 						type: "text",
@@ -513,7 +505,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Activity ID" }),
 			},
 			async ({ id }) => {
-				const activities = await new StravaClient(this.props.accessToken).getRelatedActivities(id);
+				const activities = await this.getClient().getRelatedActivities(id);
 				return {
 					content: [{
 						type: "text",
@@ -523,7 +515,6 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 		);
 
-		// Additional Club Endpoints
 		this.server.tool(
 			"getClubAnnouncements",
 			"Get club announcements",
@@ -531,7 +522,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Club ID" }),
 			},
 			async ({ id }) => {
-				const announcements = await new StravaClient(this.props.accessToken).getClubAnnouncements(id);
+				const announcements = await this.getClient().getClubAnnouncements(id);
 				return {
 					content: [{
 						type: "text",
@@ -548,7 +539,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Club ID" }),
 			},
 			async ({ id }) => {
-				const admins = await new StravaClient(this.props.accessToken).getClubAdmins(id);
+				const admins = await this.getClient().getClubAdmins(id);
 				return {
 					content: [{
 						type: "text",
@@ -558,7 +549,6 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 		);
 
-		// Additional Route Endpoints
 		this.server.tool(
 			"getRouteStreams",
 			"Get route streams",
@@ -566,7 +556,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Route ID" }),
 			},
 			async ({ id }) => {
-				const streams = await new StravaClient(this.props.accessToken).getRouteStreams(id);
+				const streams = await this.getClient().getRouteStreams(id);
 				return {
 					content: [{
 						type: "text",
@@ -588,7 +578,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				segments: z.array(z.number(), { description: "Segment IDs (optional)" }).optional(),
 			},
 			async (params) => {
-				const route = await new StravaClient(this.props.accessToken).createRoute(params);
+				const route = await this.getClient().createRoute(params);
 				return {
 					content: [{
 						type: "text",
@@ -605,7 +595,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Route ID" }),
 			},
 			async ({ id }) => {
-				const gpx = await new StravaClient(this.props.accessToken).exportRouteGPX(id);
+				const gpx = await this.getClient().exportRouteGPX(id);
 				return {
 					content: [{
 						type: "text",
@@ -622,7 +612,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				id: z.number({ description: "Route ID" }),
 			},
 			async ({ id }) => {
-				const tcx = await new StravaClient(this.props.accessToken).exportRouteTCX(id);
+				const tcx = await this.getClient().exportRouteTCX(id);
 				return {
 					content: [{
 						type: "text",
@@ -632,7 +622,6 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 		);
 
-		// Additional Segment Endpoints
 		this.server.tool(
 			"exploreSegments",
 			"Explore segments",
@@ -648,7 +637,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				max_cat: z.number({ description: "Maximum category (optional)" }).optional(),
 			},
 			async (params) => {
-				const segments = await new StravaClient(this.props.accessToken).exploreSegments({
+				const segments = await this.getClient().exploreSegments({
 					...params,
 					bounds: params.bounds
 				});
@@ -669,7 +658,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				per_page: z.number({ description: "Items per page (optional)" }).optional(),
 			},
 			async ({ page, per_page }) => {
-				const segments = await new StravaClient(this.props.accessToken).getStarredSegments({ page, per_page });
+				const segments = await this.getClient().getStarredSegments({ page, per_page });
 				return {
 					content: [{
 						type: "text",
@@ -695,7 +684,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				per_page: z.number({ description: "Items per page (optional)" }).optional(),
 			},
 			async ({ id, ...params }) => {
-				const leaderboard = await new StravaClient(this.props.accessToken).getSegmentLeaderboard(id, params);
+				const leaderboard = await this.getClient().getSegmentLeaderboard(id, params);
 				return {
 					content: [{
 						type: "text",
@@ -705,7 +694,6 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 		);
 
-		// Upload Endpoints
 		this.server.tool(
 			"createUpload",
 			"Upload an activity",
@@ -720,11 +708,45 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 			},
 			async (params) => {
 				const file = new Blob([Uint8Array.from(atob(params.file).split('').map(c => c.charCodeAt(0)))]);
-				const upload = await new StravaClient(this.props.accessToken).createUpload({ ...params, file });
+				const upload = await this.getClient().createUpload({ ...params, file });
 				return {
 					content: [{
 						type: "text",
 						text: JSON.stringify(upload),
+					}],
+				};
+			},
+		);
+
+		this.server.tool(
+			"getGear",
+			"Get details about a specific gear (equipment)",
+			{
+				id: z.string({ description: "Gear ID" }),
+			},
+			async ({ id }) => {
+				const gear = await this.getClient().getGear(id);
+				return {
+					content: [{
+						type: "text",
+						text: JSON.stringify(gear),
+					}],
+				};
+			},
+		);
+
+		this.server.tool(
+			"getSegmentEffort",
+			"Get details about a specific segment effort",
+			{
+				id: z.number({ description: "Segment Effort ID" }),
+			},
+			async ({ id }) => {
+				const effort = await this.getClient().getSegmentEffort(id);
+				return {
+					content: [{
+						type: "text",
+						text: JSON.stringify(effort),
 					}],
 				};
 			},
@@ -737,7 +759,7 @@ export class StravaMCP extends McpAgent<unknown, unknown, Props> {
 				uploadId: z.number({ description: "Upload ID" }),
 			},
 			async ({ uploadId }) => {
-				const status = await new StravaClient(this.props.accessToken).getUploadStatus(uploadId);
+				const status = await this.getClient().getUploadStatus(uploadId);
 				return {
 					content: [{
 						type: "text",
