@@ -20,7 +20,9 @@ type ActivityTypeEnum = typeof ActivityType[number];
 function getClient(env: Env): StravaClient {
 	const auth = getMcpAuthContext();
 	const props = auth?.props as Props;
-	return new StravaClient(props.accessToken, props.userId, env.OAUTH_KV);
+	const client = new StravaClient(props.accessToken, props.userId, env.OAUTH_KV);
+	client.setRefreshToken(props.refreshToken);
+	return client;
 }
 
 function createServer(env: Env) {

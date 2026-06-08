@@ -1,4 +1,5 @@
 import { CacheManager, CACHE_TTL, RateLimiter, DEFAULT_RATE_LIMITS } from './cache';
+import { env } from 'cloudflare:workers';
 
 interface DetailedAthlete {
   id: number;
@@ -57,18 +58,29 @@ interface ActivityStats {
   all_swim_totals: any;
 }
 
+interface StravaTokenResponse {
+  access_token: string;
+  refresh_token: string;
+}
+
 export class StravaClient {
   private baseUrl = 'https://www.strava.com/api/v3';
   private accessToken: string;
+  private refreshToken: string;
   private userId: string;
   private cache: CacheManager | null;
   private rateLimiter: RateLimiter | null;
 
   constructor(accessToken: string, userId?: string, kv?: KVNamespace) {
     this.accessToken = accessToken;
+    this.refreshToken = accessToken; // default to same value; will be set by getClient()
     this.userId = userId || '';
     this.cache = kv ? new CacheManager(kv, 300) : null;
     this.rateLimiter = kv ? new RateLimiter(kv, DEFAULT_RATE_LIMITS) : null;
+  }
+
+  setRefreshToken(refreshToken: string): void {
+    this.refreshToken = refreshToken;
   }
 
   private async checkRateLimit(): Promise<void> {
@@ -96,6 +108,14 @@ export class StravaClient {
       },
     });
 
+    if (response.status === 401) {
+      const refreshed = await this.refreshTokenIfNeeded();
+      if (!refreshed) {
+        throw new Error('Failed to refresh access token');
+      }
+      return this.request(endpoint, options);
+    }
+
     if (response.status === 429) {
       const retryAfter = parseInt(response.headers.get('Retry-After') || '60');
       throw new Error(`Strava API rate limit exceeded. Retry after ${retryAfter} seconds`);
@@ -107,6 +127,36 @@ export class StravaClient {
 
     await this.incrementRateLimit();
     return response.json();
+  }
+
+  private async refreshTokenIfNeeded(): Promise<boolean> {
+    try {
+      const params = new URLSearchParams({
+        client_id: env.STRAVA_CLIENT_ID,
+        client_secret: env.STRAVA_CLIENT_SECRET,
+        grant_type: 'refresh_token',
+        refresh_token: this.refreshToken,
+      });
+
+      const response = await fetch('https://www.strava.com/api/v3/oauth/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: params.toString(),
+      });
+
+      if (!response.ok) {
+        console.log('[StravaClient] Token refresh failed:', response.status);
+        return false;
+      }
+
+      const tokens = await response.json() as StravaTokenResponse;
+      this.accessToken = tokens.access_token;
+      this.refreshToken = tokens.refresh_token;
+      return true;
+    } catch (error) {
+      console.log('[StravaClient] Token refresh error:', error);
+      return false;
+    }
   }
 
   private buildQueryString(params: Record<string, number | undefined>): string {
